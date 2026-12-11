@@ -8,6 +8,10 @@ Add authentication to Android applications using `com.auth0.android:auth0`.
 > gh api repos/auth0/Auth0.Android/releases/latest --jq '.tag_name'
 > ```
 > Use the returned version in all `implementation` dependency lines instead of any hardcoded version below. If the command fails, fall back to checking https://github.com/auth0/Auth0.Android/releases.
+> Auth0.Android 4.x requires `minSdk` 26+ and Java 17. If the project's `minSdk` is 21–25, use the latest 3.x release instead:
+> ```
+> gh api "repos/auth0/Auth0.Android/releases?per_page=100" --paginate --jq '.[] | select(.prerelease | not) | .tag_name | select(startswith("3."))' | head -1
+> ```
 
 ## Critical rules
 
@@ -16,7 +20,7 @@ Add authentication to Android applications using `com.auth0.android:auth0`.
 
 ## Prerequisites
 
-- Android API 21 or higher
+- Android API 26 or higher with Java 17 (Auth0.Android 4.x), or API 21+ with Java 8 (3.x)
 - Kotlin or Java project
 - Auth0 account with a Native application configured
 - If Auth0 isn't set up yet, set it up first with the Auth0 CLI (`auth0 login`, then `auth0 apps create`)
@@ -35,6 +39,12 @@ Add authentication to Android applications using `com.auth0.android:auth0`.
    ```gradle
    implementation 'com.auth0.android:auth0:{LATEST_VERSION}'
    ```
+   `{LATEST_VERSION}` is the release tag from the agent instruction at the top (latest 3.x if `minSdk` is below 26).
+   Only if that lookup fails, use Maven Central, which needs no credentials (`<release>` can be a beta, so take the last stable version):
+   `curl -s https://repo1.maven.org/maven2/com/auth0/android/auth0/maven-metadata.xml | grep -o '<version>[0-9.]*</version>' | tail -1 | sed 's/<[^>]*>//g'`
+   (for 3.x, use `grep -o '<version>3\.[0-9.]*</version>'`).
+   If neither is reachable, write a concrete version you know from the right major line and say so; never leave
+   the placeholder or a `+` range in the build file.
 
 2. **Configure Auth0**:
 
@@ -118,8 +128,8 @@ Add authentication to Android applications using `com.auth0.android:auth0`.
    > - **Cannot resolve symbol `R.string.com_auth0_scheme`**: `strings.xml` not updated — verify `com_auth0_scheme`, `com_auth0_client_id`, and `com_auth0_domain` entries exist
    > - **Incompatible types in callback**: Callback type parameters don't match — ensure `Callback<Credentials, AuthenticationException>` for login and `Callback<Void?, AuthenticationException>` for logout
    > - **Unresolved `lifecycleScope`**: Missing dependency — add `implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.6.+'` or move code out of coroutine scope
-   > - **minSdk too low**: SDK requires API 21+ — update `minSdkVersion` to at least 21
-   > - **Java version mismatch**: SDK requires Java 8 — add `compileOptions` with `JavaVersion.VERSION_1_8`
+   > - **minSdk too low**: 4.x requires API 26+ and 3.x requires API 21+ — use 3.x for `minSdk` 21–25, or raise `minSdk` only with the user's agreement
+   > - **Java version mismatch**: 4.x requires Java 17 (`JavaVersion.VERSION_17`, `jvmTarget = '17'`); 3.x requires Java 8 (`JavaVersion.VERSION_1_8`)
    >
    > Re-run the build after each fix. Track the number of build-fix iterations.
    >
@@ -176,9 +186,11 @@ Add authentication to Android applications using `com.auth0.android:auth0`.
 
 ## References
 
+Run `auth0 docs search "auth0 android"` for the latest Auth0 docs on this topic.
+
 - [Auth0 Android SDK Documentation](https://auth0.com/docs/libraries/auth0-android)
-- [Auth0 Android GitHub Repository](https://github.com/auth0/auth0-android)
-- [Android SDK Javadoc](https://auth0.com/docs/references/android)
+- [Auth0 Android GitHub Repository](https://github.com/auth0/Auth0.Android)
+- [Android SDK Javadoc](https://javadoc.io/doc/com.auth0.android/auth0)
 - [Auth0 Android Quickstart](https://auth0.com/docs/quickstart/native/android)
 - [Sample App](https://github.com/auth0-samples/auth0-android-sample)
 
@@ -452,10 +464,10 @@ error.message: String?
 
 - [Auth0 Android SDK Documentation](https://auth0.com/docs/libraries/auth0-android)
 - [Auth0 Android Quickstart](https://auth0.com/docs/quickstart/native/android)
-- [Auth0 Android GitHub Repository](https://github.com/auth0/auth0-android)
-- [Android SDK Javadoc](https://auth0.com/docs/references/android)
+- [Auth0 Android GitHub Repository](https://github.com/auth0/Auth0.Android)
+- [Android SDK Javadoc](https://javadoc.io/doc/com.auth0.android/auth0)
 - [Sample App](https://github.com/auth0-samples/auth0-android-sample)
-- [Android Security Best Practices](https://developer.android.com/privacy-and-security)
+- [Android Security Best Practices](https://developer.android.com/privacy-and-security/security-tips)
 
 ---
 
@@ -957,7 +969,7 @@ WebAuthProvider.login(account)
 
 > **Agent instruction:** Before providing version numbers, fetch the latest release:
 > `gh api repos/auth0/Auth0.Android/releases/latest --jq '.tag_name'`
-> Replace `{LATEST_VERSION}` in all dependency lines with the result.
+> Replace `{LATEST_VERSION}` in all dependency lines with the result. If the project's `minSdk` is below 26, use the latest 3.x release instead (4.x requires API 26+ and Java 17).
 
 ## Setup Overview
 
@@ -1035,12 +1047,15 @@ if [ -z "$PACKAGE_NAME" ]; then
   exit 1
 fi
 
-# List existing apps and prompt to pick or create
+# Fastest path — auto-detects framework, creates the Auth0 app, and writes strings.xml:
+# auth0 qs setup --app --framework android --type native
+#
+# Manual alternative (full control over callback URLs):
 auth0 apps list
 read -p "Enter app ID (or press Enter to create a new one): " APP_ID
 
 if [ -z "$APP_ID" ]; then
-  DOMAIN=$(auth0 tenants list --csv --no-input 2>/dev/null | grep '→' | cut -d',' -f2 | tr -d ' ')
+  DOMAIN=$(auth0 tenants list --json-compact | jq -r '.[] | select(.active) | .name')
   CALLBACK_URL="${SCHEME}://${DOMAIN}/android/${PACKAGE_NAME}/callback"
   CLIENT_JSON=$(auth0 apps create \
     --name "${PACKAGE_NAME}-android" \
@@ -1048,29 +1063,22 @@ if [ -z "$APP_ID" ]; then
     --auth-method none \
     --callbacks "$CALLBACK_URL" \
     --logout-urls "$CALLBACK_URL" \
-    --json \
+    --json-compact \
     --no-input)
-  CLIENT_ID=$(echo "$CLIENT_JSON" | grep -o '"client_id":"[^"]*' | cut -d'"' -f4)
+  CLIENT_ID=$(echo "$CLIENT_JSON" | jq -r '.client_id')
 else
-  CLIENT_ID=$(auth0 apps show "$APP_ID" --json | grep -o '"client_id":"[^"]*' | cut -d'"' -f4)
-  DOMAIN=$(auth0 apps show "$APP_ID" --json | grep -o '"domain":"[^"]*' | cut -d'"' -f4)
+  CLIENT_ID=$(auth0 apps show "$APP_ID" --json-compact | jq -r '.client_id')
+  DOMAIN=$(auth0 apps show "$APP_ID" --json-compact | jq -r '.domain')
   CALLBACK_URL="${SCHEME}://${DOMAIN}/android/${PACKAGE_NAME}/callback"
 fi
 
 # Check / create database connection
-CONNECTIONS_JSON=$(auth0 api get connections --no-input 2>/dev/null || echo "[]")
-CONNECTION_ID=$(echo "$CONNECTIONS_JSON" | python3 -c "
-import sys, json
-data = json.load(sys.stdin)
-for c in data:
-    if c.get('name') == 'Username-Password-Authentication':
-        print(c['id'])
-        break
-" 2>/dev/null)
+CONNECTIONS_JSON=$(auth0 connections list --json-compact --no-input 2>/dev/null || echo "[]")
+CONNECTION_ID=$(echo "$CONNECTIONS_JSON" | jq -r '.[] | select(.name=="Username-Password-Authentication") | .id' 2>/dev/null)
 if [ -z "$CONNECTION_ID" ]; then
-  CONNECTION_ID=$(auth0 api post connections \
-    --data "{\"strategy\":\"auth0\",\"name\":\"Username-Password-Authentication\"}" \
-    --no-input | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])" 2>/dev/null)
+  CONNECTION_ID=$(auth0 connections create \
+    --data '{"strategy":"auth0","name":"Username-Password-Authentication"}' \
+    --json-compact --no-input | jq -r '.id' 2>/dev/null)
 fi
 if [ -z "$CONNECTION_ID" ]; then
   echo "Failed to find or create the Username-Password-Authentication connection." >&2
@@ -1079,7 +1087,7 @@ fi
 
 # Enable the connection for this app. Only the client_id sent changes, so re-running
 # this is safe.
-auth0 api patch "connections/$CONNECTION_ID/clients" \
+auth0 connections enabled-clients update "$CONNECTION_ID" \
   --data "[{\"client_id\":\"$CLIENT_ID\",\"status\":true}]" \
   --no-input > /dev/null
 
@@ -1179,17 +1187,17 @@ dependencies {
 }
 ```
 
-Ensure Java 8 compatibility in your `build.gradle`:
+Set the Java version in your `build.gradle`: Java 17 for 4.x (shown), or Java 8 (`JavaVersion.VERSION_1_8`, `jvmTarget = '1.8'`) for 3.x:
 
 ```gradle
 android {
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
 
     kotlinOptions {
-        jvmTarget = '1.8'
+        jvmTarget = '17'
     }
 }
 ```
@@ -1555,7 +1563,7 @@ users.updateMetadata(userId, metadata)
 // token. On the backend, obtain a machine-to-machine token via Client Credentials
 // and call the Management API with the minimum required scopes.
 // NEVER embed a Management API token in the app.
-// See: https://auth0.com/docs/manage-users/user-accounts/manage-user-metadata
+// See: https://auth0.com/docs/manage-users/user-accounts/metadata/manage-user-metadata
 ```
 
 This **requires backend work** — record it in the Step 10 summary.
